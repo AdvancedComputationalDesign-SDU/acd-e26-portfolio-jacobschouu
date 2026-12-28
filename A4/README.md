@@ -1,5 +1,6 @@
 # Assignment 4: Parametric Structural Canopy Documentation
 ![cover](images/Support_Side.png)
+[Download the grasshopper script](parametric_canopy.gh)
 ## Table of Contents
 
 - [Pseudo-Code](#pseudo-code)

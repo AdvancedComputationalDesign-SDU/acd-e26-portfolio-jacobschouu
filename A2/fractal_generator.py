@@ -1,17 +1,11 @@
 """Assignment 2: Recursive Spatial Systems with Shapely.
 
-This is a function scaffold, not a completed recursive generator.
-TODO: design the baseline, stopping and branching rules in generate_fractal(),
-then implement two spatial influences in growth_rule() and/or accept_segment().
-Setup, endpoint calculation, seeded run creation and drawing are supplied.
-
 Coordinates are planar (x, y), headings are degrees counterclockwise from +x,
 and depth counts upward: max_depth=0 includes the root segment.
 Each record contains a Shapely LineString and its recursion depth.
 """
 
 from pathlib import Path
-import json
 import math
 import random
 
@@ -20,30 +14,43 @@ from shapely.affinity import rotate, translate
 from shapely.geometry import LineString, Point
 
 
-def growth_rule(start_point, angle, length, depth, params, scene):
-    """Return (angle, length) after reading the local environment.
+def growth_rule(start_point, angle, length, depth, params, scene, rng):
+    """Return (angle, length) after optional attraction and bounded jitter."""
+    new_angle = float(angle)
+    new_length = float(length)
 
-    Inputs: start_point (XY), angle (degrees), length (units), depth (integer),
-    params (your settings) and scene (your named Shapely reference geometries).
-    Return: two finite numbers. If unused, return (angle, length) unchanged.
+    # Influence A: Turn child branches toward an attractor point.
+    if params.get("influence_a_on", False) and "attractor" in scene:
+        target = scene["attractor"]
+        dx = target.x - start_point[0]
+        dy = target.y - start_point[1]
+        if dx != 0.0 or dy != 0.0:
+            bearing = math.degrees(math.atan2(dy, dx))
+            turn = (bearing - new_angle + 180.0) % 360.0 - 180.0
+            strength = params.get("attraction_strength", 0.10)
+            new_angle = new_angle + strength * turn
 
-    TODO: Choose a spatial query and how its result changes growth.
-    You may implement either or both influences here or use accept_segment().
-    """
-    raise NotImplementedError("TODO: return the heading and length after your spatial response.")
+    # Bounded randomness using the run's shared rng object.
+    angle_jitter = params.get("angle_jitter", 0.0)
+    length_jitter = params.get("length_jitter", 0.0)
+    if angle_jitter > 0.0:
+        new_angle += rng.uniform(-angle_jitter, angle_jitter)
+    if length_jitter > 0.0:
+        new_length *= rng.uniform(1.0 - length_jitter, 1.0 + length_jitter)
+
+    return new_angle, max(0.5, new_length)
 
 
 def accept_segment(candidate, depth, params, scene):
-    """Return True to keep this candidate segment.
+    """Return True to keep candidate, or False if it hits the obstacle."""
+    if not params.get("influence_b_on", False):
+        return True
 
-    Inputs: candidate (LineString), depth (integer), params (your settings)
-    and scene (your named Shapely reference geometries).
-    Return: a Boolean. If unused, explicitly return True.
+    obstacle = scene.get("obstacle")
+    if obstacle is not None and candidate.intersects(obstacle):
+        return False
 
-    TODO: Decide whether a spatial rule should accept or reject the candidate.
-    Explain what rejection means for subsequent growth in your generator.
-    """
-    raise NotImplementedError("TODO: return whether the candidate is accepted.")
+    return True
 
 
 def endpoint(start_point, angle, length):
@@ -53,28 +60,41 @@ def endpoint(start_point, angle, length):
 
 
 def generate_fractal(start_point, angle, length, depth, params, scene, rng):
-    """Return a NEW list of generated segment/depth records.
+    """Return a NEW list of generated segment/depth records."""
+    max_depth = params["max_depth"]
+    min_length = params.get("min_length", 1.0)
+    if depth > max_depth or length < min_length:
+        return []
 
-    Inputs
-    ------
-    start_point : XY coordinate tuple
-    angle : heading in degrees counterclockwise from +x
-    length : current nominal segment length
-    depth : current level, starting at 0; max_depth is inclusive
-    params : settings dictionary, including your rule/influence controls
-    scene : dictionary of reference Shapely geometry
-    rng : local random.Random instance, shared within this run
+    adj_angle, adj_length = growth_rule(
+        start_point, angle, length, depth, params, scene, rng
+    )
+    end_point = endpoint(start_point, adj_angle, adj_length)
+    candidate = LineString([start_point, end_point])
 
-    Return
-    ------
-    list of dicts: {"geometry": a Shapely LineString, "depth": an integer}
-    Return [] when this call produces no accepted geometry.
+    if not accept_segment(candidate, depth, params, scene):
+        return []
 
-    TODO: Design your baseline, stopping conditions, branching and state transfer.
-    Connect two distinguishable spatial influences with independent on/off controls.
-    Do not draw here or use a shared global output list.
-    """
-    raise NotImplementedError("TODO: implement your baseline, stopping and branching rules.")
+    records = [{"geometry": candidate, "depth": depth}]
+
+    if depth < max_depth:
+        branch_angle = params.get("branch_angle", 26.0)
+        length_scale = params.get("length_scale", 0.75)
+        next_length = adj_length * length_scale
+
+        for delta in (-branch_angle, branch_angle):
+            child_records = generate_fractal(
+                end_point,
+                adj_angle + delta,
+                next_length,
+                depth + 1,
+                params,
+                scene,
+                rng,
+            )
+            records.extend(child_records)
+
+    return records
 
 
 def build_design(params, scene):
@@ -89,60 +109,93 @@ def build_design(params, scene):
     if params["length"] <= 0:
         raise ValueError("Use a positive initial length.")
     rng = random.Random(params["seed"])
-    return generate_fractal(params["start_point"], params["angle"],
-                            params["length"], 0, params, scene, rng)
+    return generate_fractal(
+        params["start_point"], params["angle"], params["length"], 0, params, scene, rng
+    )
 
 
 def draw_result(ax, records, scene):
     """Draw segment records on ax; scene holds your references. Return None."""
-    # TODO: Map appearance to a meaningful signal and explain the mapping.
+    max_depth = max((r["depth"] for r in records), default=1)
+    cmap = plt.cm.viridis
+
     for record in records:
         x, y = record["geometry"].xy
-        ax.plot(x, y, color="#244b43", linewidth=1)
+        depth = record["depth"]
+        color = cmap(depth / max_depth if max_depth > 0 else 0.0)
+        linewidth = max(0.6, 3.0 * (0.76 ** depth))
+        ax.plot(x, y, color=color, linewidth=linewidth, solid_capstyle="round")
 
-    # TODO: Draw your chosen reference geometries here if useful for interpretation.
+    obstacle = scene.get("obstacle")
+    if obstacle is not None:
+        ox, oy = obstacle.exterior.xy
+        ax.plot(ox, oy, color="#d95f02", linestyle="--", linewidth=1.5)
+
+    attractor = scene.get("attractor")
+    if attractor is not None:
+        ax.scatter(
+            [attractor.x],
+            [attractor.y],
+            color="#1b9e77",
+            edgecolor="black",
+            linewidth=0.6,
+            s=55,
+            zorder=5,
+        )
+
+    ax.set_xlim(-200, 200)
+    ax.set_ylim(-20, 380)
     ax.set_aspect("equal", adjustable="box")
     ax.axis("off")
 
 
-def main():
+def run_case(case_name, influence_a_on, influence_b_on, show_window=True):
     params = {
         "start_point": (0.0, 0.0),
         "angle": 90.0,
-        "length": 40.0,
-        "max_depth": 5,
-        "seed": 26,
-        "influence_a_on": False,
-        "influence_b_on": False,
-        # TODO: Add your generation rules and bounded-randomness settings.
+        "length": 42,
+        "length_scale": 0.90,
+        "branch_angle": 42,
+        "min_length": 2.72,
+        "max_depth": 7,
+        "seed": 67,
+        "influence_a_on": influence_a_on,
+        "influence_b_on": influence_b_on,
+        "attraction_strength": 0.21,
+        "angle_jitter": 3.14,
+        "length_jitter": 0.5,
     }
-    scene = {}  # TODO: Choose and name the Shapely geometries your influences read.
-    try:
-        records = build_design(params, scene)
-    except NotImplementedError as error:
-        print(error)
-        print("Complete the generating TODOs before exporting the four study cases.")
-        return None
+    scene = {
+        "attractor": Point(35.0, 260.0),
+        "obstacle": Point(-10.0, 85.0).buffer(22.0),
+    }
+
+    records = build_design(params, scene)
+
     fig, ax = plt.subplots(figsize=(6, 6))
     draw_result(ax, records, scene)
+
     output_dir = Path(__file__).resolve().parent / "images"
-    output_dir.mkdir(exist_ok=True)
-    # These paths are overwritten on each run. Change both filenames per case,
-    # or rename the exported PNG/JSON pair before running the next comparison.
-    fig.savefig(output_dir / "starter_tree.png", dpi=180,
-                bbox_inches="tight", pad_inches=0.1)
-    metadata = {
-        "parameters": params,
-        "scene_wkt": {name: geometry.wkt for name, geometry in scene.items()},
-        "segments": len(records),
-        "status": "Record your implemented recursive rules and the active influences for this output.",
-    }
-    (output_dir / "starter_tree.json").write_text(
-        json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    print(metadata)
-    plt.show()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    img_path = output_dir / f"{case_name}.png"
+    fig.savefig(img_path, dpi=300, bbox_inches="tight", pad_inches=0.1)
+    print(f"{case_name}: {len(records)} segments -> {img_path}")
+
+    if show_window:
+        plt.show()
     plt.close(fig)
+
+
+def main():
+    cases = [
+        ("baseline", False, False),
+        ("combined", True, True),
+    ]
+    for i, (name, a_on, b_on) in enumerate(cases):
+        run_case(name, a_on, b_on, show_window=(i == len(cases) - 1))
 
 
 if __name__ == "__main__":
     main()
+
